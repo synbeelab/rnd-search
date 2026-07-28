@@ -80,8 +80,32 @@ python rnd_search.py -o survey_20260728
 - **접수예정(pre)**: IRIS `ancmPre`는 날짜 미정 공모예고가 5천여 건이라 기본 제외.
   필요 시 `--status ing pre`로 포함(노이즈 감안).
 
-## 정기 실행
+## 주간 자동 실행 (GitHub Actions → Slack)
 
-주 1회 정기 실행이 필요하면 Windows 작업 스케줄러 또는 클라우드 루틴으로
-`python rnd_search.py -o survey_$(date +%Y%m%d)` 형태로 돌리면 된다.
-(원조 `ir-search`의 `diff_surveys.py`처럼 이전 결과와 비교하는 증분 기능은 미구현.)
+`.github/workflows/weekly-digest.yml`가 **매주 화요일 08:00 KST**(= 월 23:00 UTC)에
+자동 실행되어 `cloud_crawl.py`로 크롤 → `post_slack.py`로 Slack **#일정**(C0BKW7H4ABU)에
+핵심/관련 공고를 게시한다(교육 제외, 시상 포함, 마감 임박순).
+
+> **왜 GitHub Actions인가**: Anthropic 클라우드 루틴 환경은 egress 정책상
+> iris.go.kr·ibric.org 접근이 차단(403)된다. GitHub 러너는 제한이 없어 정상 동작한다.
+
+### 최초 1회 설정 — Slack 봇 토큰 시크릿
+
+레포에 시크릿 `SLACK_BOT_TOKEN`(= SynBEE Paper Bot과 동일한 `xoxb-...` 봇 토큰,
+`chat:write` 권한 + 봇이 #일정에 초대돼 있어야 함)을 추가한다:
+
+```bash
+gh secret set SLACK_BOT_TOKEN --repo synbeelab/rnd-search   # 실행 후 토큰 붙여넣기
+```
+
+또는 웹: 레포 → Settings → Secrets and variables → Actions → New repository secret.
+
+### 수동 테스트 실행
+
+```bash
+gh workflow run "Weekly R&D digest → Slack" --repo synbeelab/rnd-search
+```
+
+- `cloud_crawl.py` — 루틴/CI용 경량 단일파일 버전(기본 동작만). 로직 상수는 `rnd_search.py`와 동일하게 유지한다.
+- `post_slack.py` — survey.jsonl → Slack mrkdwn 게시(stdlib만). `DRY_RUN=1`로 게시 없이 미리보기.
+- 이전 결과와 비교하는 증분(diff) 기능은 미구현.

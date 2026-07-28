@@ -164,7 +164,8 @@ def _tkey(t):
 
 def main():
     out_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/survey.jsonl"
-    today = _dt.date.today()
+    # KST 기준 오늘(러너가 UTC여도 d_day가 한국 날짜 기준으로 맞도록)
+    today = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
     s = make_session()
     recs = crawl_iris(s, today) + crawl_bric(s, today)
 
