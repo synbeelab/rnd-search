@@ -1,0 +1,5 @@
+rnd_survey.md
+rnd_survey.*.md
+*.jsonl
+__pycache__/
+*.pyc
