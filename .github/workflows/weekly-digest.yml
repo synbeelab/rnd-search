@@ -1,13 +1,13 @@
 name: Weekly R&D digest → Slack
 
-# 매주 화요일 08:00 KST(= 월요일 23:00 UTC)에 IRIS+BRIC를 크롤해
+# 매주 토요일 08:00 KST(= 금요일 23:00 UTC)에 IRIS+BRIC를 크롤해
 # 화공·생공·바이오 공고를 Slack #일정에 게시한다.
 # GitHub 러너는 egress 제한이 없어 iris.go.kr/ibric.org 접근이 가능하다
 # (Anthropic 클라우드 루틴 환경은 이 사이트들이 차단되어 불가).
 
 on:
   schedule:
-    - cron: "0 23 * * 1"   # Mon 23:00 UTC = Tue 08:00 KST
+    - cron: "0 23 * * 5"   # Fri 23:00 UTC = Sat 08:00 KST
   workflow_dispatch: {}     # 수동 실행(테스트)
 
 jobs:
