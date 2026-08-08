@@ -1,5 +1,6 @@
 rnd_survey.md
 rnd_survey.*.md
 *.jsonl
+crawl_status.json
 __pycache__/
 *.pyc

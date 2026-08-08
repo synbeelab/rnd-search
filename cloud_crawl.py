@@ -11,8 +11,17 @@
 """
 import datetime as _dt
 import json
+import os
 import re
 import sys
+import time
+
+# 해외 러너(GitHub Actions)에서 ibric.org 응답이 30초를 넘겨 실패한 적이 있어
+# 타임아웃을 늘리고 소스별로 재시도한다. 한 소스가 죽어도 나머지는 반드시 게시.
+HTTP_TIMEOUT = 60
+CRAWL_ATTEMPTS = 3
+RETRY_BACKOFF_SEC = (10, 30)
+STATUS_FILENAME = "crawl_status.json"
 
 CORE_KEYWORDS = [
     "합성생물학", "대사공학", "효소", "바이오파운드리", "미생물", "균주",
@@ -96,14 +105,14 @@ def make_session():
 
 
 def crawl_iris(s, today):
-    s.get("https://www.iris.go.kr/main.do", timeout=30)
+    s.get("https://www.iris.go.kr/main.do", timeout=HTTP_TIMEOUT)
     hdr = {"X-Requested-With": "XMLHttpRequest",
            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
            "Referer": IRIS_LISTVIEW}
     out = []
     for page in range(1, 11):
         data = {"pageIndex": page, "pageUnit": 100, "ancmPrg": "ancmIng"}
-        d = json.loads(s.post(IRIS_LIST, data=data, headers=hdr, timeout=30).text)
+        d = json.loads(s.post(IRIS_LIST, data=data, headers=hdr, timeout=HTTP_TIMEOUT).text)
         rows = d.get("listBsnsAncmBtinSitu") or []
         for r in rows:
             title = re.sub(r"\s+", " ", (r.get("ancmTl") or "")).strip()
@@ -129,12 +138,12 @@ def crawl_iris(s, today):
 
 
 def crawl_bric(s, today, max_items=200):
-    s.get(BRIC_PRIME, timeout=30)
+    s.get(BRIC_PRIME, timeout=HTTP_TIMEOUT)
     hdr = {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
     out, start = [], 0
     while start < max_items:
         d = json.loads(s.post(BRIC_LIST, data={"start": start, "limit": 30},
-                              headers=hdr, timeout=30).text)
+                              headers=hdr, timeout=HTTP_TIMEOUT).text)
         rows = d.get("articleList") or []
         if not rows:
             break
@@ -162,12 +171,57 @@ def _tkey(t):
     return re.sub(r"[^0-9A-Za-z가-힣]", "", re.sub(r"^\s*20\d{2}\s*년?도?\s*", "", t or ""))
 
 
+def crawl_with_retry(name, fn, today):
+    """소스 하나를 재시도하며 크롤. 끝내 실패해도 예외를 올리지 않고
+
+    (records, error_message)를 돌려준다. 한 소스의 장애가 다른 소스의 공고까지
+    통째로 날려버리는 일(= 조용한 누락)을 막는 것이 목적이다.
+    세션은 시도마다 새로 만든다(타임아웃된 커넥션 재사용 방지).
+    """
+    last_err = ""
+    for attempt in range(1, CRAWL_ATTEMPTS + 1):
+        try:
+            return fn(make_session(), today), ""
+        except Exception as e:  # noqa: BLE001 — 네트워크/파싱 모든 실패를 흡수
+            last_err = f"{type(e).__name__}: {e}"
+            print(f"[{name}] 시도 {attempt}/{CRAWL_ATTEMPTS} 실패 — {last_err}",
+                  file=sys.stderr)
+            if attempt < CRAWL_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF_SEC[attempt - 1])
+    return [], last_err
+
+
+def write_status(out_path, ok_sources, failed, counts):
+    """post_slack.py가 읽는 수집 상태 파일. 부분 실패를 반드시 드러내기 위한 것."""
+    status = {
+        "generated_kst": (_dt.datetime.now(_dt.timezone.utc)
+                          + _dt.timedelta(hours=9)).strftime("%Y-%m-%d %H:%M"),
+        "ok_sources": ok_sources,
+        "failed_sources": failed,
+        "counts": counts,
+    }
+    path = os.path.join(os.path.dirname(os.path.abspath(out_path)), STATUS_FILENAME)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(status, f, ensure_ascii=False, indent=2)
+    return path
+
+
 def main():
     out_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/survey.jsonl"
     # KST 기준 오늘(러너가 UTC여도 d_day가 한국 날짜 기준으로 맞도록)
     today = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
-    s = make_session()
-    recs = crawl_iris(s, today) + crawl_bric(s, today)
+
+    sources = [("iris", crawl_iris), ("bric", crawl_bric)]
+    recs, ok_sources, failed, counts = [], [], {}, {}
+    for name, fn in sources:
+        got, err = crawl_with_retry(name, fn, today)
+        counts[name] = len(got)
+        if err:
+            failed[name] = err
+        else:
+            ok_sources.append(name)
+            print(f"[{name}] {len(got)}건 수집")
+        recs += got
 
     # (source,id) 완전중복 제거 → 교차소스 제목중복은 IRIS 우선 → 테스트/교육 제외
     seen, uniq = set(), []
@@ -189,8 +243,17 @@ def main():
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     core = sum(1 for r in recs if r["relevance"] == "핵심")
     rel = sum(1 for r in recs if r["relevance"] == "관련")
+    status_path = write_status(out_path, ok_sources, failed, counts)
     print(f"saved {len(recs)} records to {out_path} (핵심 {core} / 관련 {rel})")
+    print(f"status → {status_path}: ok={ok_sources or '없음'} failed={list(failed) or '없음'}")
+
+    if failed:
+        # 부분 실패는 exit 0으로 두고 post_slack.py가 경고와 함께 게시한다.
+        # 전멸이면 게시할 내용 자체가 없으므로 실패로 표시(게시 스텝은 always()로 실행).
+        print(f"수집 실패 소스: {', '.join(f'{k} ({v})' for k, v in failed.items())}",
+              file=sys.stderr)
+    return 1 if not ok_sources else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

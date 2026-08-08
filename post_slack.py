@@ -22,6 +22,8 @@ import urllib.request
 CHANNEL = os.environ.get("SLACK_CHANNEL", "C0BKW7H4ABU")
 ERR_CHANNEL = os.environ.get("SLACK_ERR_CHANNEL", "C0B2QJ179K6")
 SURVEY = os.environ.get("SURVEY_PATH", "survey.jsonl")
+STATUS = os.environ.get("STATUS_PATH", "crawl_status.json")
+SOURCE_LABELS = {"iris": "IRIS", "bric": "BRIC"}
 MAX_RELATED = 30
 SLACK_API = "https://slack.com/api/chat.postMessage"
 
@@ -50,6 +52,34 @@ def line(r):
     return f"• {dds} | {end} | <{r['url']}|{r['title']}> — {ag}"
 
 
+def header_line(date_str):
+    return f":test_tube: *SynBEE R&D 공고 서베이 — {date_str}*"
+
+
+def read_status():
+    """cloud_crawl.py가 남긴 수집 상태. 파일이 없으면 '알 수 없음'으로 취급한다."""
+    try:
+        with open(STATUS, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def source_warning(status):
+    """부분 수집이면 (다이제스트 머리말 경고, 오류채널 상세) 반환. 정상이면 ('', '')."""
+    if status is None:
+        return (":warning: 수집 상태 파일 없음 — 결과가 불완전할 수 있습니다.",
+                "crawl_status.json 이 없습니다. 크롤 단계가 비정상 종료했을 수 있습니다.")
+    failed = status.get("failed_sources") or {}
+    if not failed:
+        return "", ""
+    names = ", ".join(SOURCE_LABELS.get(k, k) for k in failed)
+    head = (f":warning: *{names} 수집 실패* — 아래 목록에 {names} 공고가 "
+            f"빠져 있습니다(누락 가능). 해당 사이트는 직접 확인 필요.")
+    detail = "\n".join(f"• {SOURCE_LABELS.get(k, k)}: {v}" for k, v in failed.items())
+    return head, detail
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔/러너 로그 한글
@@ -63,11 +93,37 @@ def main():
     wd = ["월", "화", "수", "목", "금", "토", "일"][kst.weekday()]
     date_str = f"{kst:%Y-%m-%d} ({wd})"
 
+    status = read_status()
+    warn_head, warn_detail = source_warning(status)
+
     try:
         recs = [json.loads(l) for l in open(SURVEY, encoding="utf-8") if l.strip()]
     except Exception as e:  # noqa: BLE001
-        post(token, ERR_CHANNEL, f":warning: R&D 공고 서베이 오류: survey 읽기 실패 — {e}")
+        msg = f":rotating_light: R&D 공고 서베이 실패 — survey 읽기 실패: {e}"
+        if not dry:
+            post(token, ERR_CHANNEL, msg)
+            post(token, CHANNEL,
+                 f"{header_line(date_str)}\n:rotating_light: *수집 실패* — "
+                 f"이번 주 공고를 가져오지 못했습니다. IRIS/BRIC 직접 확인 필요.")
+        print(msg, file=sys.stderr)
         return 1
+
+    # 모든 소스가 죽은 경우: '0건'으로 조용히 넘기면 누락을 못 알아채므로 실패로 알린다.
+    if status is not None and not status.get("ok_sources"):
+        if not dry:
+            post(token, ERR_CHANNEL,
+                 f":rotating_light: R&D 공고 서베이 전면 실패 (모든 소스)\n{warn_detail}")
+            post(token, CHANNEL,
+                 f"{header_line(date_str)}\n:rotating_light: *수집 실패* — IRIS·BRIC "
+                 f"양쪽 모두 접근하지 못했습니다. 이번 주 목록은 신뢰할 수 없으니 "
+                 f"직접 확인해 주세요.")
+        print("all sources failed", file=sys.stderr)
+        return 1
+
+    if warn_detail and not dry:
+        post(token, ERR_CHANNEL,
+             f":warning: R&D 공고 서베이 부분 실패 — 아래 소스가 빠진 채 게시됩니다.\n"
+             f"{warn_detail}")
 
     core = [r for r in recs if r.get("relevance") == "핵심"]
     rel = [r for r in recs if r.get("relevance") == "관련"]
@@ -78,14 +134,19 @@ def main():
     core.sort(key=keyf)
     rel.sort(key=keyf)
 
-    header = (f":test_tube: *SynBEE R&D 공고 서베이 — {date_str}*\n"
+    header = (f"{header_line(date_str)}\n"
               f"현재 접수중 · 화공·생공·바이오 · 핵심 {len(core)}건 / 관련 {len(rel)}건  "
               f"(교육 제외, 시상·학술상 포함)")
+    if warn_head:
+        header += f"\n{warn_head}"
 
     if not core and not rel:
-        post(token, CHANNEL,
-             f"{header}\n이번 주 접수중인 화공·생공·바이오 R&D 공고 중 "
-             f"핵심/관련 항목이 없습니다.")
+        empty = (f"{header}\n이번 주 접수중인 화공·생공·바이오 R&D 공고 중 "
+                 f"핵심/관련 항목이 없습니다.")
+        if dry:
+            print(empty)
+        else:
+            post(token, CHANNEL, empty)
         return 0
 
     core_block = ":dart: *핵심*\n" + ("\n".join(line(r) for r in core)

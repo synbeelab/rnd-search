@@ -14,15 +14,17 @@ jobs:
   digest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install dependency (curl_cffi)
         run: pip install --quiet curl_cffi
       - name: Crawl IRIS + BRIC
         run: python cloud_crawl.py survey.jsonl
+      # 크롤이 실패해도 반드시 실행한다. 조용히 건너뛰면 누락을 알아챌 방법이 없다.
       - name: Post digest to Slack
+        if: always()
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL: "C0BKW7H4ABU"      # #일정
