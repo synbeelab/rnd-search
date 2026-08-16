@@ -10,6 +10,18 @@ on:
     - cron: "0 23 * * 5"   # Fri 23:00 UTC = Sat 08:00 KST
   workflow_dispatch: {}     # 수동 실행(테스트)
 
+permissions:
+  contents: read
+
+# keepalive 잡이 Node 20 대상 액션이라 필요. GitHub는 2026-09-16에 Node 20을 제거한다.
+# (checkout@v5 / setup-python@v6은 이미 Node 24 네이티브라 이 설정과 무관하다.)
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+concurrency:
+  group: rnd-weekly-digest
+  cancel-in-progress: false
+
 jobs:
   digest:
     runs-on: ubuntu-latest
@@ -30,3 +42,14 @@ jobs:
           SLACK_CHANNEL: "C0BKW7H4ABU"      # #일정
           SLACK_ERR_CHANNEL: "C0B2QJ179K6"  # #papers-daily
         run: python post_slack.py
+
+  # 60일간 레포에 커밋이 없으면 GitHub가 스케줄 워크플로우를 자동 비활성화한다.
+  # 이 레포는 사람 손이 드물게 닿으므로(마지막 푸시 2026-08-08) 정확히 그 사정권이다.
+  # 주 1회 잡이라 조용히 멈추면 알아채기까지 몇 주가 걸린다.
+  # 이 액션은 "자기가 실행된 워크플로우"만 살리므로 스케줄 워크플로우마다 필요하다.
+  keepalive:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: liskin/gh-workflow-keepalive@v1
