@@ -137,3 +137,95 @@ def test_chunk_respects_limit():
 def test_build_messages_quiet_week():
     body, thread = ps.build_messages("2026-11-14 (토)", [_live(1, 20)], {"iris:1": "2026-11-07"})
     assert "새로 올라온" in body[0] and thread == []
+
+
+# ------------------------------------------------------------ NRF 신규사업공모
+NRF_HTML = '''
+<div class="public-notice-block"><div class="pnb-state">
+ <div class="state-block style--color-red"><span class="block-text"> 접수대기 </span></div></div>
+ <div class="pnb-title"><a href="javascript:;" class="title-name view_btn" data-post_no="285270"
+  data-post_close_yn="N" data-biz_no="142">2027년도 과학기술정보통신부 기초연구사업 1차 신규과제 공모</a></div>
+ <span class="bread-crumb-text">${item?.bizCatNm}</span>
+ <ul class="pnb-info"><li><span class="info-text"><b>접수일자</b> : 2026-11-25 14:00 ~ 2026-12-07 18:00</span></li></ul>
+</div>
+<div class="public-notice-block"><div class="pnb-state">
+ <div class="state-block"><span class="block-text"> 접수마감 </span></div></div>
+ <div class="pnb-title"><a class="title-name view_btn" data-post_no="1" data-biz_no="2">옛 공고</a></div>
+</div>
+'''
+
+
+def test_parse_nrf_blocks():
+    rows = cc.parse_nrf_blocks(NRF_HTML)
+    assert rows[0] == ("285270", "2027년도 과학기술정보통신부 기초연구사업 1차 신규과제 공모",
+                       "접수대기", "", "2026-11-25 14:00 ~ 2026-12-07 18:00")
+    assert rows[1][2] == "접수마감"
+
+
+def test_crawl_nrf_keeps_pending_and_drops_closed():
+    class FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+    class FakeSession:
+        def get(self, url, **k):
+            return FakeResp(NRF_HTML if "pageNum=1" in url else "")
+
+    got = cc.crawl_nrf(FakeSession(), TODAY)
+    assert len(got) == 1
+    r = got[0]
+    assert r["status"] == "접수예정" and r["relevance"] == "핵심"
+    assert r["apply_start"] == "2026-11-25" and r["d_day"] == 23
+
+
+def test_student_rule_skips_unrelated_fields():
+    ag = "한국연구재단"
+    assert cc.relevance("2027년 반도체 글로벌 첨단 팹 연계활용사업 해외(Imec) 인턴십 연수생 선정 공고", "", ag) == "기타"
+    assert cc.relevance("2027년도 CERN 협력사업 이론물리 공동연구 대학원생 파견 공고", "", ag) == "기타"
+
+
+def test_forecast_drops_last_year_typed_calls_when_unified_call_is_open():
+    fc = [_fc("2026년도 1차 개인기초연구(신진연구(유형A)) 신규과제 공모", "2025-12-03"),
+          _fc("2026년도 리더연구 후속과제 공모", "2025-12-12")]
+    open_recs = [{"title": "2027년도 과학기술정보통신부 기초연구사업 1차 신규과제 공모"}]
+    picked = cc.select_forecast(fc, open_recs)
+    assert [p["title"] for p in picked] == ["2026년도 리더연구 후속과제 공모"]
+
+
+def test_pending_line_shows_open_date():
+    r = dict(_live(1, 23), status="접수예정", apply_start="2026-11-25", apply_end="2026-12-07")
+    assert "(접수 11-25부터)" in ps.line(r)
+
+
+# ------------------------------------------------------------ 2026-11-14 감사에서 놓친 유형
+def test_audit_misses_are_now_caught():
+    ag = "과학기술정보통신부 / 한국연구재단"
+    core = ["2026년도 휴먼프론티어과학프로그램(HFSP) 협력사업 신규과제 공고",
+            "2026년도 국가과학자지원사업(리더급 국가과학기술자) 공모",
+            "2026년도 2차 개인기초연구(핵심연구(기본연구B)) 신규과제 공모(수정)"]
+    related = ["2026년도 한-프랑스(ANR) 공동연구사업 신규과제 공모",
+               "2027년도 한-일(JSPS) 협력사업 신규과제 공모(협력연구·공동세미나)",
+               "2026년도 미래개척융합과학기술개발사업 신규과제 제1차 공모",
+               "2026년도 국가연구소(NRL2.0)사업 신규과제 공모",
+               "2026년도 치매의료기술연구개발사업 1차 신규과제 공모"]
+    for t in core:
+        assert cc.relevance(t, "", ag) == "핵심", t
+    for t in related:
+        assert cc.relevance(t, "", ag) == "관련", t
+    for t in ["2026년도 이공분야 학술연구지원사업(박사과정생연구장려금지원) 신규과제 공모",
+              "2026년 이공계 연구생활장려금 지원 사업 하반기 신규과제 공고",
+              "2026년도 이공분야 학술연구지원사업(Post-Doc. 성장형 연구지원(단독연구유형)) 신규과제 공모"]:
+        assert cc.relevance(t, "", ag) == "관련" and cc.audience(t) == "학생", t
+
+
+def test_program_words_ignored_for_other_fields():
+    assert cc.relevance("(공고-국-제03호) 2026년 협력거점형 국토교통 국제협력 연구개발사업",
+                        "", "국토교통부 / 국토교통과학기술진흥원") == "기타"
+    assert cc.relevance("2026년도 SDV대응가혹환경극복자동차반도체핵심IP원천기술개발사업 신규과제 공모",
+                        "", "과학기술정보통신부 / 한국연구재단") == "기타"
+
+
+def test_nrf_category_words_do_not_rescue_other_fields():
+    t = "2027년 반도체 글로벌 첨단 팹 연계활용사업 하반기 해외(Imec) 인턴십 연수생 선정 공고 안내"
+    crumb = "[미래유망원천기술개발 > 나노·소재기술개발사업 > 반도체 글로벌 첨단 팹 연계 활용 사업]"
+    assert cc.relevance(t, crumb, "한국연구재단") == "기타"

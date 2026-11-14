@@ -96,6 +96,12 @@ python rnd_search.py -o survey_20260728
 - **신규만(C)**: 게시 성공 후 `seen.json`(레포 커밋)에 알린 공고를 기록. 다음 주부터는 신규 공고 +
   이전에 알렸지만 D-7 이내인 공고만 본문에, 나머지는 건수만. 예측도 한 번 알린 시리즈는 다시 안 띄운다(400일 보관).
   초기화하려면 `seen.json`을 지우면 된다(그 주는 전부 신규로 게시).
+- **NRF 신규사업공모 소스(2026-11-14 추가)**: `nrf.re.kr/biz/notice/list?menuNo=362&bizNotGubn=guide`.
+  NRF는 IRIS보다 먼저 '접수대기'로 게시한다 — 2027 기초연구사업 1차는 NRF에 11월 중순 게시, IRIS 접수중은
+  접수 시작일(11-25)에야 뜬다. 같은 공고는 IRIS > NRF > BRIC 순으로 하나만.
+- **감사(2026-11-14)**: 지난 1년 IRIS 900건을 옛/새 규칙으로 재분류 — 옛 규칙은 개인기초연구 전 주기(25건),
+  집단연구, 석·박사과정생 연구장려금, 박사후연수, 양자 공동연구, HFSP, 미래개척융합 등 105건을 '기타'로 숨겼다.
+  분야 무관 사업명은 제목·기관이 다른 분야(`NONBIO_FIELD_MARKERS`/`NONBIO_AGENCIES`)면 무시한다.
 - 테스트: `python -m pytest -q tests`
 
 > **왜 GitHub Actions인가**: Anthropic 클라우드 루틴 환경은 egress 정책상

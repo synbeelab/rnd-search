@@ -30,8 +30,9 @@ ERR_CHANNEL = os.environ.get("SLACK_ERR_CHANNEL", "C0B2QJ179K6")
 SURVEY = os.environ.get("SURVEY_PATH", "survey.jsonl")
 STATUS = os.environ.get("STATUS_PATH", "crawl_status.json")
 SEEN = os.environ.get("SEEN_PATH", "seen.json")
-SOURCE_LABELS = {"iris": "IRIS", "bric": "BRIC", "forecast": "IRIS 공고이력(예측)"}
-LIVE_SOURCES = {"iris", "bric"}
+SOURCE_LABELS = {"iris": "IRIS", "nrf": "NRF 신규사업공모", "bric": "BRIC",
+                 "forecast": "IRIS 공고이력(예측)"}
+LIVE_SOURCES = {"iris", "nrf", "bric"}
 SLACK_API = "https://slack.com/api/chat.postMessage"
 SLACK_LIMIT = 3500
 URGENT_DAYS = 7          # 이미 알린 공고라도 D-7 이내면 다시 띄운다
@@ -116,6 +117,8 @@ def line(r):
     dd = r.get("d_day")
     dds = f"D-{dd}" if isinstance(dd, int) else "D-?"
     end = r.get("apply_end") or "마감미정"
+    if r.get("status") == "접수예정" and r.get("apply_start"):
+        end += f" (접수 {r['apply_start'][5:]}부터)"
     ag = r.get("agency") or "—"
     return f"• {tag(r)}{dds} | {end} | <{r['url']}|{r['title']}> — {ag}"
 
