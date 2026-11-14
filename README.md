@@ -77,14 +77,26 @@ python rnd_search.py -o survey_20260728
   키워드 태깅으로 처리한다. `--fields`를 켜면 태그 있는 공고만 남아 오히려 좁아진다.
 - **BRIC 게시판 혼재**: 공고 게시판에 과제공고 외 시상·교육·수요조사도 섞여 있다.
   관련도 태깅으로 걸러지지만 완벽하진 않다.
-- **접수예정(pre)**: IRIS `ancmPre`는 날짜 미정 공모예고가 5천여 건이라 기본 제외.
-  필요 시 `--status ing pre`로 포함(노이즈 감안).
+- **접수예정(pre)**: IRIS `ancmPre`는 2026-11 기준 사실상 비어 있다(2건, 그중 1건은 테스트).
+  그래서 주간 다이제스트는 접수예정 대신 **작년 같은 시기 공고 이력**으로 곧 열릴 공고를 추정한다(아래).
 
 ## 주간 자동 실행 (GitHub Actions → Slack)
 
-`.github/workflows/weekly-digest.yml`가 **매주 화요일 08:00 KST**(= 월 23:00 UTC)에
-자동 실행되어 `cloud_crawl.py`로 크롤 → `post_slack.py`로 Slack **#일정**(C0BKW7H4ABU)에
-핵심/관련 공고를 게시한다(교육 제외, 시상 포함, 마감 임박순).
+`.github/workflows/weekly-digest.yml`가 **매주 토요일 08:00 KST**(= 금 23:00 UTC)에
+자동 실행되어 `cloud_crawl.py`로 크롤 → `post_slack.py`로 Slack **#일정**(C0BKW7H4ABU)에 게시한다.
+
+2026-11-14 개편 (`cloud_crawl.py` 전용 — 로컬 CLI `rnd_search.py`에는 없음):
+- **지원자격(A)**: 교수 또는 학생이 지원 가능한 공고만. 기업 전용(수혜기업·참여기업·중기부/TIPA·테크노파크),
+  벤더 프로모션(키트 무상지원), 회원모집, 광고제·보도상은 `제외`. 학생·포닥 대상은 🎓 표시
+  (`STUDENT_MARKERS`). 제목에 바이오 단어가 없어도 NRF 기초연구·우수신진·세종펠로우십 등은
+  `CORE_PROGRAMS`/`RELATED_PROGRAMS`로 살린다 — 예전엔 "기초연구사업 1차 공모"가 `기타`로 숨었다.
+- **곧 열릴 공고(B)**: IRIS 마감공고 중 NRF·KEIT·KHIDI·IPET(`FORECAST_SORGN`)의 작년 오늘~+8주에
+  접수 시작한 공고 → 연도·차수 지운 `series_key`로 묶어 1건씩, 이미 열린 공고와 겹치면 제외. 스레드로 게시.
+  약 40페이지 조회(로컬 ~3분).
+- **신규만(C)**: 게시 성공 후 `seen.json`(레포 커밋)에 알린 공고를 기록. 다음 주부터는 신규 공고 +
+  이전에 알렸지만 D-7 이내인 공고만 본문에, 나머지는 건수만. 예측도 한 번 알린 시리즈는 다시 안 띄운다(400일 보관).
+  초기화하려면 `seen.json`을 지우면 된다(그 주는 전부 신규로 게시).
+- 테스트: `python -m pytest -q tests`
 
 > **왜 GitHub Actions인가**: Anthropic 클라우드 루틴 환경은 egress 정책상
 > iris.go.kr·ibric.org 접근이 차단(403)된다. GitHub 러너는 제한이 없어 정상 동작한다.

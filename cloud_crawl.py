@@ -4,8 +4,10 @@
 
 주간 Slack 루틴이 zero-context에서 실행하므로 외부 파일/인자 없이 동작한다.
 기본 동작만 수행: IRIS(접수중) + BRIC → 화공·생공·바이오 관련도 태깅
-(핵심/관련/기타) → 교육 제외·시상 포함 → /tmp/survey.jsonl 로 저장.
-정식 도구는 rnd_search.py(CLI/필터 옵션 다수). 로직 상수는 둘이 동일하게 유지한다.
+(핵심/관련/기타/제외) → 교육·기업전용 공고 제외, 교수/학생 대상 구분 →
+작년 같은 시기 IRIS 공고로 '곧 열릴 공고'(status=예상) 추정 → survey.jsonl 저장.
+주간 Slack 게시(GitHub Actions)는 이 파일을 쓴다. 로컬 CLI rnd_search.py는
+2026-11-14 이후의 지원자격·예측 규칙을 갖고 있지 않다.
 
 의존성: curl_cffi (BRIC WAF 통과). 실행: python cloud_crawl.py [출력경로]
 """
@@ -40,7 +42,33 @@ BIO_AGENCY_KW = [
     "재생의료", "암센터", "해양수산", "식품의약품", "질병관리",
     "임업", "생명", "바이오",
 ]
-JUNK_MARKERS = ["(TEST)", "(test)", "테스트입니다", "샘플공고"]
+# 분야와 무관하게 교수가 지원하는 대표 사업 — 제목에 바이오 단어가 없어도 놓치면 안 된다
+# (예: "2027년도 이공분야 기초연구사업 신규과제 공모"는 예전 규칙에서 '기타'로 숨었다).
+CORE_PROGRAMS = [
+    "기초연구사업", "개인기초", "우수신진", "중견연구", "리더연구",
+    "세종과학펠로우십", "바이오·의료기술개발", "바이오의료기술개발",
+]
+RELATED_PROGRAMS = [
+    "신진연구", "기본연구", "생애첫", "선도연구센터", "기초연구실", "집단연구",
+    "대학중점연구소", "원천기술개발", "국제공동연구", "국제협력", "신진과학자",
+    "과학자교류", "연구기획과제", "학문후속",
+]
+# 학생에게 제안할 수 있는 공고(대학원생·학부연구생·포닥 대상). 교수 대상과 구분해 표시한다.
+STUDENT_MARKERS = [
+    "학생", "대학원생", "대학원과정", "석사", "박사과정", "박사후", "포닥",
+    "학문후속", "펠로우십", "Fellowship", "fellowship", "장학", "인턴",
+    "연구참여프로그램", "해외연수", "청년연구자", "Ph.D",
+]
+# 교수도 학생도 지원할 수 없는 공고: 기업 대상 지원사업·벤더 프로모션·회원모집·언론상 등.
+INELIGIBLE_MARKERS = [
+    "수혜기업", "참여기업", "입주기업", "수요기업", "공급기업", "기업 모집", "기업모집",
+    "기업 지원사업", "창업기업", "예비창업", "회원모집", "회원 모집", "(광고)", "[광고]",
+    "광고제", "보도상", "언론", "박람회", "전시회", "바이어", "판로", "투자유치",
+    "키트", "무상 지원", "프로모션", "할인", "통합연구지원시스템",
+]
+INELIGIBLE_AGENCIES = ["중소기업기술정보진흥원", "창업진흥원", "중소벤처기업진흥공단",
+                       "소상공인", "테크노파크"]
+JUNK_MARKERS = ["(TEST)", "(test)", "테스트입니다", "샘플공고", "공고 테스트"]
 EDU_MARKERS = [
     "교육생 모집", "교육생모집", "수강생 모집", "수강생모집",
     "교육 프로그램", "교육프로그램", "교육과정", "교육생 선발",
@@ -80,13 +108,30 @@ def d_day(end, today):
         return None
 
 
+def is_eligible(title, agency=""):
+    """교수 또는 학생이 직접 지원할 수 있는 공고인가(기업 전용·홍보성 공고 제외)."""
+    if any(m in (title or "") for m in INELIGIBLE_MARKERS):
+        return False
+    return not any(a in (agency or "") for a in INELIGIBLE_AGENCIES)
+
+
+def audience(title):
+    """'학생'(대학원생·학부연구생·포닥에게 제안 가능) 또는 '교수'."""
+    return "학생" if any(m in (title or "") for m in STUDENT_MARKERS) else "교수"
+
+
 def relevance(title, field, agency=""):
     text = f"{title} {field}"
-    if any(k in text for k in CORE_KEYWORDS):
+    if not is_eligible(title, agency):
+        return "제외"
+    if any(k in text for k in CORE_KEYWORDS) or any(k in title for k in CORE_PROGRAMS):
         return "핵심"
-    if any(k in text for k in RELATED_KEYWORDS):
+    if any(k in text for k in RELATED_KEYWORDS) or any(k in title for k in RELATED_PROGRAMS):
         return "관련"
     if any(k in (agency or "") for k in BIO_AGENCY_KW):
+        return "관련"
+    # 분야 무관 학생 프로그램(예: NSF IRES 학생교류)은 학생에게 제안할 수 있으므로 살린다.
+    if audience(title) == "학생" and "연구재단" in (agency or ""):
         return "관련"
     return "기타"
 
@@ -104,35 +149,85 @@ def make_session():
     return cr.Session(impersonate="safari")
 
 
+IRIS_HEADERS = {"X-Requested-With": "XMLHttpRequest",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "Referer": IRIS_LISTVIEW}
+# 예측(작년 이맘때 공고)에 쓰는 기관: NRF / KEIT / KHIDI / IPET
+FORECAST_SORGN = "10001|10005|10008|10011"
+FORECAST_LOOKAHEAD_DAYS = 56     # 앞으로 8주 안에 열릴 법한 공고
+FORECAST_MAX_PAGES = 80          # 10건/페이지, 4개 기관 ≈ 연 400건 → 1년 전까지 ~40페이지
+
+
+def iris_page(s, prg, page, sorgn=""):
+    data = {"pageIndex": page, "ancmPrg": prg}
+    if sorgn:
+        data["sorgnIdArr"] = sorgn
+    d = json.loads(s.post(IRIS_LIST, data=data, headers=IRIS_HEADERS,
+                          timeout=HTTP_TIMEOUT).text)
+    return d.get("listBsnsAncmBtinSitu") or [], d.get("paginationInfo", {})
+
+
+def iris_record(r, today, status="접수중"):
+    title = re.sub(r"\s+", " ", (r.get("ancmTl") or "")).strip()
+    end = norm_date(r.get("rcveEndDe", ""))
+    field = ", ".join(FIELD_LABELS.get(c, c)
+                      for c in re.findall(r"[A-Z]{2}", r.get("techFild", "")))
+    agency = " / ".join(x for x in (r.get("blngGovdSeNm", ""),
+                                    r.get("sorgnNm", "")) if x)
+    dd = r.get("dDay") if isinstance(r.get("dDay"), int) else d_day(end, today)
+    return {
+        "source": "iris", "id": r.get("ancmId", ""), "title": title,
+        "agency": agency, "field": field,
+        "apply_start": norm_date(r.get("rcveStrDe", "")), "apply_end": end,
+        "d_day": dd, "status": status,
+        "url": IRIS_DETAIL.format(id=r.get("ancmId", "")),
+        "relevance": relevance(title, field, agency), "audience": audience(title),
+        "junk": is_junk(title), "edu": is_edu(title),
+    }
+
+
 def crawl_iris(s, today):
     s.get("https://www.iris.go.kr/main.do", timeout=HTTP_TIMEOUT)
-    hdr = {"X-Requested-With": "XMLHttpRequest",
-           "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-           "Referer": IRIS_LISTVIEW}
     out = []
     for page in range(1, 11):
-        data = {"pageIndex": page, "pageUnit": 100, "ancmPrg": "ancmIng"}
-        d = json.loads(s.post(IRIS_LIST, data=data, headers=hdr, timeout=HTTP_TIMEOUT).text)
-        rows = d.get("listBsnsAncmBtinSitu") or []
-        for r in rows:
-            title = re.sub(r"\s+", " ", (r.get("ancmTl") or "")).strip()
-            end = norm_date(r.get("rcveEndDe", ""))
-            field = ", ".join(FIELD_LABELS.get(c, c)
-                              for c in re.findall(r"[A-Z]{2}", r.get("techFild", "")))
-            agency = " / ".join(x for x in (r.get("blngGovdSeNm", ""),
-                                            r.get("sorgnNm", "")) if x)
-            dd = r.get("dDay") if isinstance(r.get("dDay"), int) else d_day(end, today)
-            out.append({
-                "source": "iris", "id": r.get("ancmId", ""), "title": title,
-                "agency": agency, "field": field,
-                "apply_start": norm_date(r.get("rcveStrDe", "")), "apply_end": end,
-                "d_day": dd, "status": "접수중",
-                "url": IRIS_DETAIL.format(id=r.get("ancmId", "")),
-                "relevance": relevance(title, field, agency),
-                "junk": is_junk(title), "edu": is_edu(title),
-            })
-        pg = d.get("paginationInfo", {})
+        rows, pg = iris_page(s, "ancmIng", page)
+        out += [iris_record(r, today) for r in rows]
         if page >= pg.get("totalPageCount", 1) or not rows:
+            break
+    return out
+
+
+def _parse(d):
+    try:
+        return _dt.date.fromisoformat(norm_date(d))
+    except ValueError:
+        return None
+
+
+def crawl_iris_forecast(s, today):
+    """작년 같은 시기(오늘-1년 ~ +8주)에 접수를 시작했던 마감 공고 = 올해 곧 열릴 후보.
+
+    IRIS의 '접수예정' 목록은 사실상 비어 있어(2026-11 기준 2건, 그중 1건은 테스트)
+    연례 공고 주기를 이력으로 추정한다. 목록은 공고일 내림차순이라 창보다 30일
+    이전 공고가 나오면 멈춘다.
+    """
+    s.get("https://www.iris.go.kr/main.do", timeout=HTTP_TIMEOUT)
+    win_start = today - _dt.timedelta(days=365)
+    win_end = win_start + _dt.timedelta(days=FORECAST_LOOKAHEAD_DAYS)
+    stop_before = win_start - _dt.timedelta(days=30)
+    out = []
+    for page in range(1, FORECAST_MAX_PAGES + 1):
+        rows, _ = iris_page(s, "ancmEnd", page, FORECAST_SORGN)
+        if not rows:
+            break
+        for r in rows:
+            start = _parse(r.get("rcveStrDe", ""))
+            if start and win_start <= start <= win_end:
+                rec = iris_record(r, today, status="예상")
+                rec["last_year_start"] = start.isoformat()
+                out.append(rec)
+        oldest = _parse(rows[-1].get("ancmDe", ""))
+        if oldest and oldest < stop_before:
             break
     return out
 
@@ -157,7 +252,7 @@ def crawl_bric(s, today, max_items=200):
                 "apply_start": "", "apply_end": end, "d_day": d_day(end, today),
                 "status": "접수중" if (d_day(end, today) or 0) >= 0 else "마감",
                 "url": BRIC_DETAIL.format(id=r.get("articleNo", "")),
-                "relevance": relevance(title, "", agency),
+                "relevance": relevance(title, "", agency), "audience": audience(title),
                 "junk": is_junk(title), "edu": is_edu(title),
             })
         total = d.get("ingTotalCount") or d.get("totalCount") or 0
@@ -169,6 +264,29 @@ def crawl_bric(s, today, max_items=200):
 
 def _tkey(t):
     return re.sub(r"[^0-9A-Za-z가-힣]", "", re.sub(r"^\s*20\d{2}\s*년?도?\s*", "", t or ""))
+
+
+SERIES_NOISE = re.compile(r"\((수정|연장|재공고|변경|정정)\)|제?\s*\d+\s*차|20\d{2}\s*년?도?")
+
+
+def series_key(t):
+    """연도·차수·수정표기를 지운 사업 시리즈 키 — 작년 공고와 올해 공고를 잇는 데 쓴다."""
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", SERIES_NOISE.sub("", t or ""))
+
+
+def select_forecast(forecast, open_recs):
+    """예측 후보 중 지원 가능·관련 공고만, 이미 열린 공고와 겹치지 않게, 시리즈당 1건."""
+    open_keys = {series_key(r["title"]) for r in open_recs}
+    picked = {}
+    for r in sorted(forecast, key=lambda x: x.get("last_year_start", "")):
+        k = series_key(r["title"])
+        if (r["relevance"] not in ("핵심", "관련") or r["junk"] or r["edu"]
+                or len(k) < 6 or k in open_keys):
+            continue
+        picked.setdefault(k, r)  # 같은 시리즈의 수정·연장 공고는 가장 이른 것 하나
+    for k, r in picked.items():
+        r["series"] = k
+    return list(picked.values())
 
 
 def crawl_with_retry(name, fn, today):
@@ -211,8 +329,9 @@ def main():
     # KST 기준 오늘(러너가 UTC여도 d_day가 한국 날짜 기준으로 맞도록)
     today = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
 
-    sources = [("iris", crawl_iris), ("bric", crawl_bric)]
-    recs, ok_sources, failed, counts = [], [], {}, {}
+    sources = [("iris", crawl_iris), ("bric", crawl_bric),
+               ("forecast", crawl_iris_forecast)]
+    recs, forecast, ok_sources, failed, counts = [], [], [], {}, {}
     for name, fn in sources:
         got, err = crawl_with_retry(name, fn, today)
         counts[name] = len(got)
@@ -221,7 +340,10 @@ def main():
         else:
             ok_sources.append(name)
             print(f"[{name}] {len(got)}건 수집")
-        recs += got
+        if name == "forecast":
+            forecast = got
+        else:
+            recs += got
 
     # (source,id) 완전중복 제거 → 교차소스 제목중복은 IRIS 우선 → 테스트/교육 제외
     seen, uniq = set(), []
@@ -235,11 +357,13 @@ def main():
         r["source"] == "bric" and len(_tkey(r["title"])) >= 8
         and _tkey(r["title"]) in iris_titles)]
     recs = [r for r in recs if not r["junk"] and not r["edu"]]
+    forecast = select_forecast(forecast, [r for r in uniq if r["source"] == "iris"])
+    print(f"[forecast] 작년 이맘때 공고 중 곧 열릴 후보 {len(forecast)}건")
     recs.sort(key=lambda r: (0, r["d_day"]) if isinstance(r["d_day"], int) and r["d_day"] >= 0
               else (2, -r["d_day"]) if isinstance(r["d_day"], int) else (1, 10 ** 9))
 
     with open(out_path, "w", encoding="utf-8") as f:
-        for r in recs:
+        for r in recs + forecast:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     core = sum(1 for r in recs if r["relevance"] == "핵심")
     rel = sum(1 for r in recs if r["relevance"] == "관련")
@@ -252,7 +376,8 @@ def main():
         # 전멸이면 게시할 내용 자체가 없으므로 실패로 표시(게시 스텝은 always()로 실행).
         print(f"수집 실패 소스: {', '.join(f'{k} ({v})' for k, v in failed.items())}",
               file=sys.stderr)
-    return 1 if not ok_sources else 0
+    # 예측은 부가 정보다. 접수중 소스(iris/bric)가 하나라도 살아 있으면 게시한다.
+    return 1 if not set(ok_sources) & {"iris", "bric"} else 0
 
 
 if __name__ == "__main__":
