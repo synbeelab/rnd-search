@@ -323,3 +323,18 @@ def test_weekly_recaps_items_sent_by_weekday_alerts():
     assert "이번 주 평일 알림으로 보낸 공고" in body[0]
     body, _ = ps.build_messages("2026-11-14 (토)", [r], {"iris:1": "2026-10-01"}, today=TODAY)
     assert "이번 주 평일 알림" not in body[0].split("\n", 2)[-1]
+
+
+# 2026-12 실제 NRF 상세 형식: 제목 뒤 등록일이 붙고, 끝 날짜에 연도가 없다.
+REAL_DETAIL_2ND = '''<div class="title">2027년도 4월 개시 바이오‧의료기술개발사업 2차 공고 신규과제 사전공고 및 연구자의견수렴 안내(신약단 소관)</div>
+<ul><li>등록자 : 홍길동</li><li>등록일 : 2026-12-11 10:30:11</li><li>조회수 : 652</li></ul>
+<p>□ 연구자 의견수렴 일정 안내<br>ㅇ 연구자 의견수렴 일정<br>- 2026. 12. 11.(금) ~ 12 .18.(금) 13:00 온라인 접수</p>'''
+REAL_DETAIL_FIX = '''<div class="title">(수정)2027년도 바이오·의료기술개발사업 내 신규 세부사업 사전공고 및 연구자의견수렴 안내</div>
+<li>등록일 : 2026-12-07 14:38:12</li>
+<p>ㅇ 연구자 의견수렴 일정</p><p>- 2026.12.07.(월) ~ 12.14.(월) 13:00 온라인 접수</p>'''
+
+
+def test_opinion_deadline_real_formats_skip_post_date():
+    assert cc.opinion_deadline(REAL_DETAIL_2ND) == "2026-12-18"
+    assert cc.opinion_deadline(REAL_DETAIL_FIX) == "2026-12-14"
+    assert cc.opinion_deadline("<p>의견수렴 기간 : 2026. 12. 28. ~ 1. 6.</p>") == "2027-01-06"

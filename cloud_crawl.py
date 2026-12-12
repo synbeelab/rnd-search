@@ -357,19 +357,31 @@ def parse_nrf_notice(page_html):
     return out
 
 
+_YMD = r"(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})"
+# "2026. 12. 11.(금) ~ 12 .18.(금) 13:00"처럼 끝 날짜에 연도가 빠지는 경우가 많다.
+_RANGE = re.compile(_YMD + r"[^~]{0,20}~\s*(?:(20\d{2})\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})")
+_REG_META = re.compile(r"(등록일|수정일|작성일)\s*:?\s*20\d{2}[-.]\d{1,2}[-.]\d{1,2}[\d: ]*")
+
+
 def opinion_deadline(page_html):
-    """상세 본문에서 의견수렴(제출) 마감일을 찾는다. 못 찾으면 ''."""
+    """상세 본문에서 의견수렴(제출) 마감일을 찾는다. 못 찾으면 ''.
+
+    제목의 '연구자의견수렴' 바로 뒤에 오는 등록일을 마감으로 잡지 않도록 메타 정보를 지우고,
+    'A ~ B' 기간이 있으면 B(끝 날짜)를 우선한다."""
     text = re.sub(r"<[^>]+>", " ", page_html or "")
     text = re.sub(r"&nbsp;|\s+", " ", text)
-    best = ""
+    text = _REG_META.sub(" ", text)
+    ends, singles = [], []
     for m in re.finditer("|".join(map(re.escape, OPINION_WORDS)), text):
-        window = text[m.start(): m.start() + 200]
-        for y, mo, d in re.findall(r"(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})", window):
-            iso = f"{y}-{int(mo):02d}-{int(d):02d}"
-            best = max(best, iso)
-        if best:
-            return best
-    return best
+        window = text[m.start(): m.start() + 300]
+        for y, mo, d, y2, mo2, d2 in _RANGE.findall(window):
+            yy = int(y2) if y2 else int(y) + (1 if int(mo2) < int(mo) else 0)
+            ends.append(f"{yy}-{int(mo2):02d}-{int(d2):02d}")
+        for y, mo, d in re.findall(_YMD, window):
+            singles.append(f"{y}-{int(mo):02d}-{int(d):02d}")
+    if ends:
+        return max(ends)
+    return max(singles) if singles else ""
 
 
 def crawl_nrf_notice(s, today):
