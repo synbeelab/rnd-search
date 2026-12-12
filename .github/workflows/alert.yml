@@ -1,0 +1,61 @@
+name: Weekday R&D alert → Slack
+
+# 평일 하루 두 번(09:00·15:00 KST) 새로 올라온 공고·사전공고만 Slack #일정에 알린다.
+# 새 공고가 없으면 아무것도 게시하지 않는다. 주간 다이제스트(토요일)는 weekly-digest.yml.
+# 예측(작년 이맘때 공고)은 주간에서만 돌린다(SKIP_FORECAST=1).
+
+on:
+  schedule:
+    - cron: "0 0,6 * * 1-5"   # Mon–Fri 00:00·06:00 UTC = 09:00·15:00 KST
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # seen.json 커밋
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# weekly-digest.yml과 같은 그룹 — seen.json 커밋이 겹치지 않게 한다.
+concurrency:
+  group: rnd-seen-json
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install dependency (curl_cffi)
+        run: pip install --quiet curl_cffi
+      - name: Crawl IRIS + NRF + BRIC (no forecast)
+        env:
+          SKIP_FORECAST: "1"
+        run: python cloud_crawl.py survey.jsonl
+      - name: Post new items to Slack
+        if: always()
+        env:
+          MODE: alert
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: "C0BKW7H4ABU"      # #일정
+          SLACK_ERR_CHANNEL: "C0B2QJ179K6"  # #papers-daily
+        run: python post_slack.py
+      - name: Remember announced items (seen.json)
+        run: |
+          git config user.name "rnd-digest-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen.json
+          if git diff --cached --quiet; then echo "seen.json 변경 없음"; exit 0; fi
+          git commit -m "chore: update seen.json ($(TZ=Asia/Seoul date '+%F %H:%M') alert)"
+          git pull --rebase --quiet origin "${GITHUB_REF_NAME}"
+          git push
+
+  keepalive:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: liskin/gh-workflow-keepalive@v1

@@ -1,0 +1,52 @@
+name: PR dry run (crawl, no Slack)
+
+# PR마다 실제 사이트를 크롤해 파서가 살아 있는지 본다. Slack 게시·seen.json 커밋은 하지 않는다.
+# 결과 요약은 실행 로그와 check annotation으로 남긴다.
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet curl_cffi pytest
+      - name: Unit tests
+        run: python -m pytest -q tests
+      - name: Crawl (no forecast)
+        env:
+          SKIP_FORECAST: "1"
+        run: python cloud_crawl.py survey.jsonl
+      - name: Summarize
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, collections
+          st = json.load(open("crawl_status.json", encoding="utf-8"))
+          print(f"::notice title=sources::ok={st['ok_sources']} failed={list(st['failed_sources'])} counts={st['counts']}")
+          recs = [json.loads(l) for l in open("survey.jsonl", encoding="utf-8") if l.strip()]
+          by = collections.Counter((r["source"], r["relevance"]) for r in recs)
+          print(f"::notice title=relevance::{dict(by)}")
+          pre = [r for r in recs if r["source"] == "nrf_pre"]
+          msg = "%0A".join(f"{r['relevance']} | {r['apply_end'] or '?'} | {r['title'][:70]}" for r in pre[:15])
+          print(f"::notice title=nrf_pre ({len(pre)})::{msg or 'none'}")
+          pre_iris = [r for r in recs if r["source"] == "iris" and r["status"] == "접수예정"]
+          msg = "%0A".join(f"{r['relevance']} | {r['title'][:70]}" for r in pre_iris[:10])
+          print(f"::notice title=iris 접수예정 ({len(pre_iris)})::{msg or 'none'}")
+          PY
+      - name: Preview Slack messages (weekly and alert)
+        if: always()
+        env:
+          DRY_RUN: "1"
+        run: |
+          MODE=weekly python post_slack.py
+          MODE=alert python post_slack.py

@@ -18,8 +18,9 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+# 평일 알림(alert.yml)과 같은 그룹 — 둘 다 seen.json을 커밋하므로 동시에 돌지 않게 한다.
 concurrency:
-  group: rnd-weekly-digest
+  group: rnd-seen-json
   cancel-in-progress: false
 
 jobs:
@@ -51,6 +52,7 @@ jobs:
           git add seen.json
           if git diff --cached --quiet; then echo "seen.json 변경 없음"; exit 0; fi
           git commit -m "chore: update seen.json ($(TZ=Asia/Seoul date +%F))"
+          git pull --rebase --quiet origin "${GITHUB_REF_NAME}"
           git push
 
   # 60일간 레포에 커밋이 없으면 GitHub가 스케줄 워크플로우를 자동 비활성화한다.
