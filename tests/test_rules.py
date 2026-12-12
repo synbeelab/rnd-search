@@ -1,6 +1,7 @@
 """지원자격·대상·예측·seen 로직 단위 테스트 (네트워크 없음)."""
 import datetime as dt
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -338,3 +339,17 @@ def test_opinion_deadline_real_formats_skip_post_date():
     assert cc.opinion_deadline(REAL_DETAIL_2ND) == "2026-12-18"
     assert cc.opinion_deadline(REAL_DETAIL_FIX) == "2026-12-14"
     assert cc.opinion_deadline("<p>의견수렴 기간 : 2026. 12. 28. ~ 1. 6.</p>") == "2027-01-06"
+
+
+def test_structured_application_period_beats_body_typo():
+    html = ('<p>신청 기간 : 2026-12-04 15:00 ~ 2026-12-10 18:00</p>'
+            '<p>ㅇ 신규과제 의견수렴 : 2027. 12. 4.(금) ~ 2027. 12. 10.(목) 18:00</p>')
+    assert cc.opinion_deadline(html) == "2026-12-10"
+
+
+def test_list_period_tolerates_markup():
+    html = ('<li><a class="title-name" data-post_no="1">X 제안요구서(RFP) 사전공고</a>'
+            '<ul><li><span class="info-text"><strong>접수일자</strong>&nbsp;:&nbsp;<em>2026-12-04 15:00</em>'
+            ' ~ <em>2026-12-10 18:00</em></span></li></ul></li>')
+    rows = cc.parse_nrf_notice(html)
+    assert re.findall(r"\d{4}-\d{2}-\d{2}", rows[0][3]) == ["2026-12-04", "2026-12-10"]

@@ -293,7 +293,7 @@ def parse_nrf_blocks(page_html):
         rcv = re.search(r"접수일자</b>\s*:\s*([^<]+)", b)
         out.append((t[1], clean_title(_html.unescape(t[2])), st[1].strip() if st else "",
                     clean_title(_html.unescape(crumb[-1])) if crumb else "",
-                    rcv[1].strip() if rcv else ""))
+                    re.sub(r"<[^>]+>", " ", rcv[1]).strip() if rcv else ""))
     return out
 
 
@@ -350,10 +350,11 @@ def parse_nrf_notice(page_html):
         if not t:
             continue
         crumb = [c for c in re.findall(r'bread-crumb-text">([^<]+)', b) if "${" not in c]
-        rcv = re.search(r"접수일자</b>\s*:\s*([^<]+)", b) or re.search(r"접수일자\s*:\s*([^<]+)", b)
+        # 실제 목록은 태그·공백 배치가 들쭉날쭉해 라벨 뒤 160자 안의 날짜 두 개를 읽는다.
+        rcv = re.search(r"접수일자(?:\s|<[^>]*>|&nbsp;|:)*((?:[^~]|<[^>]*>){0,80}~(?:[^<]|<[^>]*>){0,80})", b)
         out.append((t[1], clean_title(_html.unescape(t[2])),
                     clean_title(_html.unescape(crumb[0])) if crumb else "",
-                    rcv[1].strip() if rcv else ""))
+                    re.sub(r"<[^>]+>", " ", rcv[1]).strip() if rcv else ""))
     return out
 
 
@@ -371,6 +372,11 @@ def opinion_deadline(page_html):
     text = re.sub(r"<[^>]+>", " ", page_html or "")
     text = re.sub(r"&nbsp;|\s+", " ", text)
     text = _REG_META.sub(" ", text)
+    # 상세 상단의 구조화된 '신청 기간 : 2026-12-04 15:00 ~ 2026-12-10 18:00'이 있으면 그것이 가장 정확하다
+    # (본문에는 '2027. 12. 4.'처럼 연도를 잘못 적은 경우가 있었다).
+    sk = re.search(r"신청\s*기간\s*:?\s*" + _YMD + r"[^~]{0,20}~\s*" + _YMD, text)
+    if sk:
+        return f"{sk[4]}-{int(sk[5]):02d}-{int(sk[6]):02d}"
     ends, singles = [], []
     for m in re.finditer("|".join(map(re.escape, OPINION_WORDS)), text):
         window = text[m.start(): m.start() + 300]
