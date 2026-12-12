@@ -1,6 +1,7 @@
 """지원자격·대상·예측·seen 로직 단위 테스트 (네트워크 없음)."""
 import datetime as dt
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -229,3 +230,126 @@ def test_nrf_category_words_do_not_rescue_other_fields():
     t = "2027년 반도체 글로벌 첨단 팹 연계활용사업 하반기 해외(Imec) 인턴십 연수생 선정 공고 안내"
     crumb = "[미래유망원천기술개발 > 나노·소재기술개발사업 > 반도체 글로벌 첨단 팹 연계 활용 사업]"
     assert cc.relevance(t, crumb, "한국연구재단") == "기타"
+
+
+# ------------------------------------------------------------ 2026-12-12 점검 반영
+def test_test_dummy_and_degree_programs_are_dropped():
+    assert cc.is_junk("TEST") and cc.is_junk(" test 2 ") and cc.is_junk("[TEST] 공고")
+    assert not cc.is_junk("2027년 바이오 테스트베드 구축사업 신규과제 공모")
+    assert cc.relevance("2027학년도 가톨릭상지대학교 학사과정 신입생 모집", "", "가톨릭상지대학교") == "제외"
+
+
+def test_middle_dot_variants_still_match_bio_medical_program():
+    t = cc.clean_title("2027년도 4월 개시 바이오‧의료기술개발사업 2차 공고 신규과제 사전공고 및 연구자의견수렴 안내")
+    assert "바이오·의료기술개발" in t
+    assert cc.relevance(t, "[미래유망원천기술개발 > 바이오·의료기술개발사업]", "한국연구재단") == "핵심"
+
+
+def test_new_lab_keywords_are_core():
+    for t in ["2027년 항생제 내성 극복 신규과제 공모", "바이오센서 기반 진단기술 개발사업",
+              "차세대 프로바이오틱스 실증사업 공고", "2027년도 합성생물 플랫폼 구축사업"]:
+        assert cc.relevance(t, "", "보건복지부 / 한국보건산업진흥원") == "핵심", t
+
+
+NRF_NOTICE_HTML = '''
+<li><div class="board-cate">사업관리(기타)</div>
+ <a href="javascript:;" class="title-name view_btn" data-post_no="287900" data-biz_no="104">2027년도 4월 개시 바이오&#8231;의료기술개발사업 2차 공고 신규과제 사전공고 및 연구자의견수렴 안내(신약단 소관)</a>
+ <span class="bread-crumb-text">[미래유망원천기술개발 &gt; 바이오·의료기술개발사업 &gt; 바이오·의료기술개발사업]</span></li>
+<li><a class="title-name view_btn" data-post_no="287800">2027년도 Erasmus+ 및 한-EU 교육협력사업 온라인 설명회 개최 안내</a>
+ <span class="bread-crumb-text">[한-EU 교육협력사업]</span></li>
+<li><a class="title-name view_btn" data-post_no="287700">2027년도 과학기술xAI수학파운데이션모델개발 신규과제 제안요구서(RFP) 사전공고</a>
+ <span class="bread-crumb-text">[미래유망원천기술개발 &gt; 차세대정보·컴퓨팅기술개발사업]</span>
+ <ul><li><span class="info-text"><b>접수일자</b> : 2026-12-04 14:30 ~ 2026-12-10 18:00</span></li></ul></li>
+'''
+NRF_NOTICE_DETAIL = '''<div class="view-cont"><p>□ 의견수렴 기간 : 2026. 12. 12.(토) ~ 2026. 12. 19.(토) 13:00</p></div>'''
+
+
+def test_parse_nrf_notice_and_crawl_pre_announcements():
+    rows = cc.parse_nrf_notice(NRF_NOTICE_HTML)
+    assert [r[0] for r in rows] == ["287900", "287800", "287700"]
+    assert "바이오·의료" in rows[0][1] and rows[2][3].startswith("2026-12-04")
+
+    class FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+    class FakeSession:
+        def get(self, url, **k):
+            if "view" in url:
+                return FakeResp(NRF_NOTICE_DETAIL)
+            return FakeResp(NRF_NOTICE_HTML if "pageNum=1" in url else "")
+
+    got = cc.crawl_nrf_notice(FakeSession(), dt.date(2026, 12, 12))
+    assert [g["id"] for g in got] == ["287900", "287700"]       # 설명회 안내는 버린다
+    bio = got[0]
+    assert bio["status"] == "사전공고" and bio["relevance"] == "핵심"
+    assert bio["apply_end"] == "2026-12-19" and bio["d_day"] == 7
+    assert got[1]["relevance"] == "기타" and got[1]["apply_end"] == "2026-12-10"
+
+
+def test_opinion_deadline_missing_returns_empty():
+    assert cc.opinion_deadline("<p>붙임 파일 참조</p>") == ""
+
+
+def _basic(src, i, title, dd=10):
+    return {"source": src, "id": str(i), "title": title, "relevance": "핵심", "d_day": dd,
+            "status": "접수중", "url": "u", "agency": "a"}
+
+
+def test_basic_research_round_collapses_across_sources_and_respects_old_seen():
+    recs = [_basic("nrf", 285270, "2027년도 과학기술정보통신부 기초연구사업 1차 신규과제 공모", 3),
+            *[_basic("iris", i, f"2027년도 1차 개인기초연구(핵심연구(유형{c})) 신규과제 공모", 5)
+              for i, c in enumerate("ABC")],
+            _basic("iris", 99, "2027년도 리더연구 후속과제 공모", 20)]
+    new, *_ = ps.classify(recs, {})
+    assert len(new) == 2 and new[0]["merged"] == 3
+    # 예전 seen.json(개별 키)만 있어도 다시 '신규'로 뜨지 않는다.
+    new2, urgent, rest, _, _ = ps.classify(recs, {"nrf:285270": "2026-11-14"})
+    assert [r["id"] for r in new2] == ["99"] and len(urgent) == 1
+
+
+def test_pre_announcement_line_and_alert_mode():
+    pre = {"source": "nrf_pre", "id": "1", "title": "바이오·의료기술개발사업 사전공고", "relevance": "핵심",
+           "d_day": 7, "status": "사전공고", "apply_end": "2026-12-19", "url": "u", "agency": "한국연구재단"}
+    assert "의견수렴 ~12-19" in ps.line(pre)
+    assert "마감 미확인" in ps.line(dict(pre, apply_end="", d_day=None))
+    msgs = ps.build_alert("2026-12-12 (토)", [pre], {})
+    assert msgs and "사전공고 1" in msgs[0] and ":mega:" in msgs[0]
+    assert ps.build_alert("2026-12-12 (토)", [pre], {"nrf_pre:1": "2026-12-11"}) == []
+
+
+def test_weekly_recaps_items_sent_by_weekday_alerts():
+    r = _live(1, 20)
+    body, _ = ps.build_messages("2026-11-14 (토)", [r], {"iris:1": "2026-11-12"}, today=TODAY)
+    assert "이번 주 평일 알림으로 보낸 공고" in body[0]
+    body, _ = ps.build_messages("2026-11-14 (토)", [r], {"iris:1": "2026-10-01"}, today=TODAY)
+    assert "이번 주 평일 알림" not in body[0].split("\n", 2)[-1]
+
+
+# 2026-12 실제 NRF 상세 형식: 제목 뒤 등록일이 붙고, 끝 날짜에 연도가 없다.
+REAL_DETAIL_2ND = '''<div class="title">2027년도 4월 개시 바이오‧의료기술개발사업 2차 공고 신규과제 사전공고 및 연구자의견수렴 안내(신약단 소관)</div>
+<ul><li>등록자 : 홍길동</li><li>등록일 : 2026-12-11 10:30:11</li><li>조회수 : 652</li></ul>
+<p>□ 연구자 의견수렴 일정 안내<br>ㅇ 연구자 의견수렴 일정<br>- 2026. 12. 11.(금) ~ 12 .18.(금) 13:00 온라인 접수</p>'''
+REAL_DETAIL_FIX = '''<div class="title">(수정)2027년도 바이오·의료기술개발사업 내 신규 세부사업 사전공고 및 연구자의견수렴 안내</div>
+<li>등록일 : 2026-12-07 14:38:12</li>
+<p>ㅇ 연구자 의견수렴 일정</p><p>- 2026.12.07.(월) ~ 12.14.(월) 13:00 온라인 접수</p>'''
+
+
+def test_opinion_deadline_real_formats_skip_post_date():
+    assert cc.opinion_deadline(REAL_DETAIL_2ND) == "2026-12-18"
+    assert cc.opinion_deadline(REAL_DETAIL_FIX) == "2026-12-14"
+    assert cc.opinion_deadline("<p>의견수렴 기간 : 2026. 12. 28. ~ 1. 6.</p>") == "2027-01-06"
+
+
+def test_structured_application_period_beats_body_typo():
+    html = ('<p>신청 기간 : 2026-12-04 15:00 ~ 2026-12-10 18:00</p>'
+            '<p>ㅇ 신규과제 의견수렴 : 2027. 12. 4.(금) ~ 2027. 12. 10.(목) 18:00</p>')
+    assert cc.opinion_deadline(html) == "2026-12-10"
+
+
+def test_list_period_tolerates_markup():
+    html = ('<li><a class="title-name" data-post_no="1">X 제안요구서(RFP) 사전공고</a>'
+            '<ul><li><span class="info-text"><strong>접수일자</strong>&nbsp;:&nbsp;<em>2026-12-04 15:00</em>'
+            ' ~ <em>2026-12-10 18:00</em></span></li></ul></li>')
+    rows = cc.parse_nrf_notice(html)
+    assert re.findall(r"\d{4}-\d{2}-\d{2}", rows[0][3]) == ["2026-12-04", "2026-12-10"]

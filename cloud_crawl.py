@@ -30,6 +30,9 @@ CORE_KEYWORDS = [
     "천연물", "발효", "마이크로바이옴", "세포공장", "생물전환", "생촉매",
     "단백질공학", "유전자회로", "바이오소재", "그린바이오", "화이트바이오",
     "생물공정", "정밀발효", "바이오매뉴팩처링",
+    # 2026-12-12 점검: 연구실 주제인데 빠져 있던 단어
+    "합성생물", "항생제", "항균", "바이오센서", "프로바이오틱", "생균",
+    "차세대바이오", "인공지능바이오", "첨단GW바이오", "그린화이트",
 ]
 RELATED_KEYWORDS = [
     "바이오", "생명", "생물", "유전자", "세포", "단백질", "효소",
@@ -74,6 +77,8 @@ INELIGIBLE_MARKERS = [
     "기업 지원사업", "창업기업", "예비창업", "회원모집", "회원 모집", "(광고)", "[광고]",
     "광고제", "보도상", "언론", "박람회", "전시회", "바이어", "판로", "투자유치",
     "키트", "무상 지원", "프로모션", "할인", "통합연구지원시스템",
+    # 학위과정 입학 모집은 과제공고가 아니다(2026-11-28 '가톨릭상지대 학사과정' 게시).
+    "학사과정", "학사학위", "신입생", "편입생", "입학",
 ]
 NONBIO_FIELD_MARKERS = ["반도체", "물리", "양자", "핵입자", "원자력", "원자로", "핵연료",
                         "우주", "항공", "전파", "인문", "사회과학", "이차전지", "배터리",
@@ -84,6 +89,8 @@ NONBIO_AGENCIES = ["국토교통과학기술진흥원", "정보통신기획평�
 INELIGIBLE_AGENCIES = ["중소기업기술정보진흥원", "창업진흥원", "중소벤처기업진흥공단",
                        "소상공인", "테크노파크"]
 JUNK_MARKERS = ["(TEST)", "(test)", "테스트입니다", "샘플공고", "공고 테스트"]
+# 제목이 통째로 TEST인 더미 공고(2026-12-05 IRIS '범부처재생의료' TEST 게시). '테스트베드'는 살린다.
+JUNK_TITLE = re.compile(r"^\W*(test|테스트)\W*\d*\W*$|^\W*\[?\(?test\b", re.I)
 EDU_MARKERS = [
     "교육생 모집", "교육생모집", "수강생 모집", "수강생모집",
     "교육 프로그램", "교육프로그램", "교육과정", "교육생 선발",
@@ -161,7 +168,15 @@ def relevance(title, field, agency=""):
 
 
 def is_junk(t):
-    return any(m in (t or "") for m in JUNK_MARKERS)
+    return any(m in (t or "") for m in JUNK_MARKERS) or bool(JUNK_TITLE.search(t or ""))
+
+
+# 사이트마다 가운뎃점이 다르다('바이오‧의료' U+2027, '바이오·의료' U+00B7) — 키워드 매칭 전에 통일.
+_DOTS = str.maketrans({"\u2027": "·", "\u30fb": "·", "\u2219": "·", "\u22c5": "·", "\uff65": "·"})
+
+
+def clean_title(t):
+    return re.sub(r"\s+", " ", (t or "").translate(_DOTS)).strip()
 
 
 def is_edu(t):
@@ -192,7 +207,7 @@ def iris_page(s, prg, page, sorgn=""):
 
 
 def iris_record(r, today, status="접수중"):
-    title = re.sub(r"\s+", " ", (r.get("ancmTl") or "")).strip()
+    title = clean_title(r.get("ancmTl"))
     end = norm_date(r.get("rcveEndDe", ""))
     field = ", ".join(FIELD_LABELS.get(c, c)
                       for c in re.findall(r"[A-Z]{2}", r.get("techFild", "")))
@@ -211,13 +226,16 @@ def iris_record(r, today, status="접수중"):
 
 
 def crawl_iris(s, today):
+    """IRIS 접수중 + 접수예정. 접수예정은 평소 거의 비어 있지만(2026-12 기준 2건)
+    '공고예고'가 올라오면 접수 시작 전에 알 수 있는 유일한 IRIS 경로다."""
     s.get("https://www.iris.go.kr/main.do", timeout=HTTP_TIMEOUT)
     out = []
-    for page in range(1, 11):
-        rows, pg = iris_page(s, "ancmIng", page)
-        out += [iris_record(r, today) for r in rows]
-        if page >= pg.get("totalPageCount", 1) or not rows:
-            break
+    for prg, status in (("ancmIng", "접수중"), ("ancmPre", "접수예정")):
+        for page in range(1, 11):
+            rows, pg = iris_page(s, prg, page)
+            out += [iris_record(r, today, status=status) for r in rows]
+            if page >= pg.get("totalPageCount", 1) or not rows:
+                break
     return out
 
 
@@ -273,9 +291,9 @@ def parse_nrf_blocks(page_html):
         st = re.search(r'pnb-state.*?block-text">\s*([^<]+?)\s*</span>', b, re.S)
         crumb = [c for c in re.findall(r'bread-crumb-text">([^<]+)', b) if "${" not in c]
         rcv = re.search(r"접수일자</b>\s*:\s*([^<]+)", b)
-        out.append((t[1], _html.unescape(t[2]).strip(), st[1].strip() if st else "",
-                    _html.unescape(crumb[-1]) if crumb else "",
-                    rcv[1].strip() if rcv else ""))
+        out.append((t[1], clean_title(_html.unescape(t[2])), st[1].strip() if st else "",
+                    clean_title(_html.unescape(crumb[-1])) if crumb else "",
+                    re.sub(r"<[^>]+>", " ", rcv[1]).strip() if rcv else ""))
     return out
 
 
@@ -305,6 +323,111 @@ def crawl_nrf(s, today):
     return out
 
 
+NRF_NOTICE_LIST = ("https://www.nrf.re.kr/biz/notice/list?menuNo=364&bizNotGubn=notice"
+                   "&pageNum={page}")
+NRF_NOTICE_DETAIL = "https://www.nrf.re.kr/biz/notice/view?menuNo=364&postNo={id}"
+NRF_NOTICE_PAGES = 3
+# 사업일반공지에는 설명회·보고서·사업비 안내가 섞여 있다. 공고 전에 미리 알리는 글만 본다.
+PRE_MARKERS = ["사전공고", "사전 공고", "제안요구서", "RFP", "의견수렴", "의견 수렴", "기획공고"]
+OPINION_WORDS = ("의견수렴", "의견 수렴", "의견제출", "의견 제출", "접수일자", "접수기간")
+
+
+def is_pre_announcement(title):
+    return any(m in (title or "") for m in PRE_MARKERS)
+
+
+def parse_nrf_notice(page_html):
+    """사업일반공지 목록 HTML → [(postNo, 제목, 사업분류, 기간문자열)].
+
+    신규사업공모와 같은 템플릿이지만 상태 뱃지가 없고, 블록 클래스가 다를 수 있어
+    data-post_no 링크 단위로 자른다.
+    """
+    import html as _html
+    out = []
+    parts = re.split(r'(?=<a[^>]*data-post_no=")', page_html)
+    for b in parts[1:]:
+        t = re.search(r'data-post_no="(\d+)"[^>]*>([^<]+)</a>', b)
+        if not t:
+            continue
+        crumb = [c for c in re.findall(r'bread-crumb-text">([^<]+)', b) if "${" not in c]
+        # 실제 목록은 태그·공백 배치가 들쭉날쭉해 라벨 뒤 160자 안의 날짜 두 개를 읽는다.
+        rcv = re.search(r"접수일자(?:\s|<[^>]*>|&nbsp;|:)*((?:[^~]|<[^>]*>){0,80}~(?:[^<]|<[^>]*>){0,80})", b)
+        out.append((t[1], clean_title(_html.unescape(t[2])),
+                    clean_title(_html.unescape(crumb[0])) if crumb else "",
+                    re.sub(r"<[^>]+>", " ", rcv[1]).strip() if rcv else ""))
+    return out
+
+
+_YMD = r"(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})"
+# "2026. 12. 11.(금) ~ 12 .18.(금) 13:00"처럼 끝 날짜에 연도가 빠지는 경우가 많다.
+_RANGE = re.compile(_YMD + r"[^~]{0,20}~\s*(?:(20\d{2})\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})")
+_REG_META = re.compile(r"(등록일|수정일|작성일)\s*:?\s*20\d{2}[-.]\d{1,2}[-.]\d{1,2}[\d: ]*")
+
+
+def opinion_deadline(page_html):
+    """상세 본문에서 의견수렴(제출) 마감일을 찾는다. 못 찾으면 ''.
+
+    제목의 '연구자의견수렴' 바로 뒤에 오는 등록일을 마감으로 잡지 않도록 메타 정보를 지우고,
+    'A ~ B' 기간이 있으면 B(끝 날짜)를 우선한다."""
+    text = re.sub(r"<[^>]+>", " ", page_html or "")
+    text = re.sub(r"&nbsp;|\s+", " ", text)
+    text = _REG_META.sub(" ", text)
+    # 상세 상단의 구조화된 '신청 기간 : 2026-12-04 15:00 ~ 2026-12-10 18:00'이 있으면 그것이 가장 정확하다
+    # (본문에는 '2027. 12. 4.'처럼 연도를 잘못 적은 경우가 있었다).
+    sk = re.search(r"신청\s*기간\s*:?\s*" + _YMD + r"[^~]{0,20}~\s*" + _YMD, text)
+    if sk:
+        return f"{sk[4]}-{int(sk[5]):02d}-{int(sk[6]):02d}"
+    ends, singles = [], []
+    for m in re.finditer("|".join(map(re.escape, OPINION_WORDS)), text):
+        window = text[m.start(): m.start() + 300]
+        for y, mo, d, y2, mo2, d2 in _RANGE.findall(window):
+            yy = int(y2) if y2 else int(y) + (1 if int(mo2) < int(mo) else 0)
+            ends.append(f"{yy}-{int(mo2):02d}-{int(d2):02d}")
+        for y, mo, d in re.findall(_YMD, window):
+            singles.append(f"{y}-{int(mo):02d}-{int(d):02d}")
+    if ends:
+        return max(ends)
+    return max(singles) if singles else ""
+
+
+def crawl_nrf_notice(s, today):
+    """NRF '사업일반공지'의 사전공고·RFP·연구자 의견수렴.
+
+    바이오·의료기술개발사업 같은 큰 사업은 본공고 전에 여기서 RFP를 먼저 공개한다
+    (2026-11~12 신약단·차세대바이오단 사전공고 4건이 기존 봇에 한 번도 안 떴다).
+    관련 있는 글만 상세를 열어 의견수렴 마감일을 붙인다.
+    """
+    out = []
+    for page in range(1, NRF_NOTICE_PAGES + 1):
+        rows = parse_nrf_notice(s.get(NRF_NOTICE_LIST.format(page=page),
+                                      timeout=HTTP_TIMEOUT).text)
+        if not rows:
+            break
+        for post_no, title, crumb, period in rows:
+            if not is_pre_announcement(title):
+                continue
+            rel = relevance(title, crumb, "한국연구재단")
+            end = ""
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", period)
+            if len(dates) >= 2:
+                end = dates[1]
+            elif rel in ("핵심", "관련"):
+                try:
+                    end = opinion_deadline(s.get(NRF_NOTICE_DETAIL.format(id=post_no),
+                                                 timeout=HTTP_TIMEOUT).text)
+                except Exception as e:  # noqa: BLE001 — 마감일은 부가 정보
+                    print(f"[nrf_pre] {post_no} 상세 실패 — {e}", file=sys.stderr)
+            out.append({
+                "source": "nrf_pre", "id": post_no, "title": title,
+                "agency": "한국연구재단", "field": crumb,
+                "apply_start": "", "apply_end": end, "d_day": d_day(end, today),
+                "status": "사전공고", "url": NRF_NOTICE_DETAIL.format(id=post_no),
+                "relevance": rel, "audience": audience(title),
+                "junk": is_junk(title), "edu": is_edu(title),
+            })
+    return out
+
+
 def crawl_bric(s, today, max_items=200):
     s.get(BRIC_PRIME, timeout=HTTP_TIMEOUT)
     hdr = {"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
@@ -316,7 +439,7 @@ def crawl_bric(s, today, max_items=200):
         if not rows:
             break
         for r in rows:
-            title = re.sub(r"\s+", " ", (r.get("articleTitle") or "")).strip()
+            title = clean_title(r.get("articleTitle"))
             end = norm_date(r.get("etcChar3", ""))
             agency = (r.get("etcChar2") or "").strip()
             out.append({
@@ -414,8 +537,11 @@ def main():
     # KST 기준 오늘(러너가 UTC여도 d_day가 한국 날짜 기준으로 맞도록)
     today = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=9)).date()
 
-    sources = [("iris", crawl_iris), ("nrf", crawl_nrf), ("bric", crawl_bric),
-               ("forecast", crawl_iris_forecast)]
+    sources = [("iris", crawl_iris), ("nrf", crawl_nrf), ("nrf_pre", crawl_nrf_notice),
+               ("bric", crawl_bric), ("forecast", crawl_iris_forecast)]
+    # 평일 알림 실행은 '새로 올라온 공고'만 본다. 예측(약 3분)은 주간 다이제스트에서만.
+    if os.environ.get("SKIP_FORECAST") == "1":
+        sources = [x for x in sources if x[0] != "forecast"]
     recs, forecast, ok_sources, failed, counts = [], [], [], {}, {}
     for name, fn in sources:
         got, err = crawl_with_retry(name, fn, today)
@@ -470,7 +596,7 @@ def main():
         print(f"수집 실패 소스: {', '.join(f'{k} ({v})' for k, v in failed.items())}",
               file=sys.stderr)
     # 예측은 부가 정보다. 접수중 소스(iris/bric)가 하나라도 살아 있으면 게시한다.
-    return 1 if not set(ok_sources) & {"iris", "nrf", "bric"} else 0
+    return 1 if not set(ok_sources) & {"iris", "nrf", "nrf_pre", "bric"} else 0
 
 
 if __name__ == "__main__":
